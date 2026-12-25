@@ -19,7 +19,8 @@ Search for pages using various properties, including:
 
 ### Flexible search conditions
 
-- Combine multiple conditions using **AND** and **OR** logic.
+- Combine multiple conditions using **AND** and **OR** logic, including nested condition groups.
+- Use date ranges and relative date periods in search conditions.
 - Search for pages containing a specific tag or multiple tags.
 - Find pages containing any or all of the selected tags.
 - Find pages with no tags or at least one tag.
@@ -28,8 +29,9 @@ Search for pages using various properties, including:
 
 - View matching pages and their properties in a separate results window.
 - Sort results by page name and full path.
-- Distinguish between regular property values and special states such as absent values, not applicable properties, and errors.
+- Distinguish between regular property values and special states: absent values, not applicable properties, and errors.
 - View error details when a property cannot be determined.
+- Sort special states after regular values.
 
 ### Bulk operations
 
@@ -41,7 +43,7 @@ The plugin currently supports bulk tag addition:
 4. Review the proposed changes in the preview window.
 5. Confirm the operation.
 
-The preview allows individual pages to be excluded before changes are applied.
+The preview displays the proposed changes and allows individual pages to be excluded before the operation starts.
 
 The plugin checks pages again immediately before modifying them. Container pages without their own content and placeholder pages are not modified.
 
@@ -88,4 +90,4 @@ Bulk tag removal and replacement are not currently implemented.
 
 ## License
 
-This project is licensed under the MIT License. See the `LICENSE` file for details.
+This project is licensed under the MIT License. See the `LICENSE.md` file for details.
