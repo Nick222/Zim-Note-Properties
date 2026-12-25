@@ -1,35 +1,69 @@
 import locale
-import search
+import unittest
+from unittest.mock import patch
 
 from zim.newfs import FilePath
-from zim.notebook import build_notebook
+from zim.notebook import Notebook, build_notebook
 
-locale.setlocale(locale.LC_TIME, '')
+import note_properties.search as search
 
-notebook, _ = build_notebook(
-    FilePath('/home/nick/0 Дела')
-)
 
-state = search.SearchState()
+class TestSearchStateError(unittest.TestCase):
 
-# Сначала получаем нормальные результаты.
-state.run(notebook)
-old_results = state.results
+    @classmethod
+    def setUpClass(cls):
+        locale.setlocale(locale.LC_TIME, '')
 
-print('До ошибки:', len(old_results))
+    def test_previous_results_are_preserved_after_error(self):
+        notebook, _ = build_notebook(
+            FilePath('/home/nick/0 Дела')
+        )
 
-# Имитируем неожиданную ошибку при сборе свойств.
-def broken_collect_properties(record, notebook):
-    raise RuntimeError('Тестовая ошибка')
+        try:
+            state = search.SearchState()
 
-search.collect_properties = broken_collect_properties
+            # Сначала получаем нормальные результаты.
+            state.run(notebook)
+            old_results = state.results
 
-try:
-    state.run(notebook)
-except RuntimeError as error:
-    print('Получена ошибка:', error)
+            self.assertIsNone(state.last_error)
+            self.assertGreater(len(old_results), 0)
 
-print('После ошибки:', len(state.results))
-print('Список сохранён:', state.results is old_results)
-print('Описание ошибки:', state.last_error)
+            # Имитируем неожиданную ошибку при сборе свойств.
+            def broken_collect_properties(record, notebook):
+                raise RuntimeError('Тестовая ошибка')
 
+            with patch.object(
+                search,
+                'collect_properties',
+                side_effect=broken_collect_properties,
+            ):
+                with self.assertRaises(RuntimeError) as context:
+                    state.run(notebook)
+
+            self.assertIn(
+                'Ошибка при обработке страницы ',
+                str(context.exception),
+            )
+            self.assertIn(
+                'Тестовая ошибка',
+                str(context.exception),
+            )
+
+            # Старые результаты должны сохраниться.
+            self.assertIs(state.results, old_results)
+
+            # Ошибка должна быть записана в состояние поиска.
+            self.assertEqual(
+                state.last_error,
+                str(context.exception),
+            )
+
+        finally:
+            notebook.index._db.close()
+            cache = Notebook.new_from_dir.__func__.__globals__['_NOTEBOOK_CACHE']
+            cache.pop(notebook.folder.uri, None)
+
+
+if __name__ == '__main__':
+    unittest.main()

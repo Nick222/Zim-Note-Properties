@@ -1,51 +1,58 @@
 import locale
+import unittest
 
 from zim.newfs import FilePath
-from zim.notebook import build_notebook
+from zim.notebook import Notebook, build_notebook
 
-from search import (
+from note_properties.search import (
     SearchState,
     Condition,
 )
 
-locale.setlocale(locale.LC_TIME, '')
 
-notebook, _ = build_notebook(
-    FilePath('/home/nick/0 Дела')
-)
+class TestSearchState(unittest.TestCase):
 
-state = SearchState()
+    @classmethod
+    def setUpClass(cls):
+        locale.setlocale(locale.LC_TIME, '')
 
-# Первый тест: пустая группа AND.
-# Она должна находить все страницы.
-results = state.run(notebook)
+    def test_search_all_pages_and_by_name(self):
+        notebook, _ = build_notebook(
+            FilePath('/home/nick/0 Дела')
+        )
 
-print('Всего найдено страниц:', len(results))
-print('Ошибок:', state.last_error)
+        try:
+            state = SearchState()
 
-for record, properties in results[:10]:
-    print(
-        record.name,
-        '|',
-        properties['name'],
-        '|',
-        properties['size'],
-    )
+            # Пустая группа AND должна находить все страницы.
+            all_results = state.run(notebook)
 
-# Второй тест: поиск по имени.
-state.conditions.add(
-    Condition(
-        property_key='name',
-        operator='contains',
-        value='проверка',
-    )
-)
+            self.assertIsNone(state.last_error)
+            self.assertEqual(len(all_results), 97)
 
-results = state.run(notebook)
+            # Поиск по имени «проверка».
+            state.conditions.add(
+                Condition(
+                    property_key='name',
+                    operator='contains',
+                    value='проверка',
+                )
+            )
 
-print('\nПоиск по имени «проверка»')
-print('Найдено:', len(results))
+            results = state.run(notebook)
 
-for record, properties in results:
-    print(record.name)
+            self.assertIsNone(state.last_error)
+            self.assertEqual(len(results), 1)
+            self.assertEqual(
+                results[0][0].name,
+                '0 Дела:2026:12:21:Проверка',
+            )
 
+        finally:
+            notebook.index._db.close()
+            cache = Notebook.new_from_dir.__func__.__globals__['_NOTEBOOK_CACHE']
+            cache.pop(notebook.folder.uri, None)
+
+
+if __name__ == '__main__':
+    unittest.main()
