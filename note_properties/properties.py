@@ -394,6 +394,7 @@ def collect_properties(record, notebook):
     )
 
     kind = classify_page(record)
+    properties['page_kind'] = PropertyValue.of(kind.name)
 
     content_property_names = (
         'internal_title',
@@ -451,6 +452,11 @@ def collect_selected_properties(
 
     required = set(required_properties)
     properties = {}
+
+    # Тип страницы определяется по записи индекса.
+    if 'page_kind' in required:
+        kind = classify_page(record)
+        properties['page_kind'] = PropertyValue.of(kind.name)
 
     # Теги получаем только при необходимости.
     if 'tags' in required:

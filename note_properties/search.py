@@ -57,8 +57,12 @@ PROPERTY_DEFINITIONS = {
         'type': 'date',
     },
     'journal_date': {
-        'label': 'Дата журнала',
+        'label': 'Дата по журналу',
         'type': 'date',
+    },
+    'page_kind': {
+        'label': 'Тип страницы',
+        'type': 'text',
     },
     'size': {
         'label': 'Размер',
@@ -166,6 +170,9 @@ def get_operators(property_key):
 
     if definition['type'] == 'tags':
         return TAG_OPERATORS
+
+    if property_key == 'page_kind':
+        return ('eq', 'ne') + STATE_OPERATORS
 
     return PROPERTY_OPERATORS[definition['type']] + STATE_OPERATORS
 

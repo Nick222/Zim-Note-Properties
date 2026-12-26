@@ -19,6 +19,9 @@ from .operations import (
     ANALYSIS_ERROR,
 )
 
+from zim.plugins import PluginManager
+from zim.notebook.index import IndexNotFoundError
+
 def parse_date_input(text):
     """Преобразует ДД.ММ.ГГГГ в локальный timezone-aware datetime."""
     try:
@@ -44,6 +47,28 @@ EDITABLE_PROPERTIES = {
     for key, definition in PROPERTY_DEFINITIONS.items()
     if key not in ('btime', 'ctime')
 }
+
+def is_journal_date_available(notebook):
+    """Проверяет доступность свойства даты по Журналу."""
+
+    journal = PluginManager.get('journal')
+
+    if journal is None:
+        return False
+
+    try:
+        settings = journal.notebook_properties(notebook)
+        namespace = settings['namespace']
+
+        if not namespace:
+            return False
+
+        notebook.pages.lookup_by_pagename(namespace)
+
+    except (KeyError, IndexNotFoundError):
+        return False
+
+    return True
 
 # Относительные периоды для календарных дат.
 CALENDAR_RELATIVE_PERIODS = (
@@ -198,13 +223,46 @@ class ConditionRow(Gtk.Box):
         )
 
         # Свойство
-        self.property_combo = Gtk.ComboBoxText()
+        self.journal_date_available = is_journal_date_available(
+            notebook,
+        )
+
+        model = Gtk.ListStore(str, str, bool)
 
         for key, definition in EDITABLE_PROPERTIES.items():
-            self.property_combo.append(
+
+            available = (
+                key != 'journal_date'
+                or self.journal_date_available
+            )
+
+            model.append((
                 key,
                 definition['label'],
-            )
+                available,
+            ))
+
+        self.property_combo = Gtk.ComboBox.new_with_model(model)
+        self.property_combo.set_id_column(0)
+
+        renderer = Gtk.CellRendererText()
+
+        self.property_combo.pack_start(
+            renderer,
+            True,
+        )
+
+        self.property_combo.add_attribute(
+            renderer,
+            'text',
+            1,
+        )
+
+        self.property_combo.add_attribute(
+            renderer,
+            'sensitive',
+            2,
+        )
 
         self.property_combo.set_active_id(first_key)
 
@@ -693,6 +751,34 @@ class ConditionRow(Gtk.Box):
 
             self.value_box.show_all()
 
+        elif property_key == 'page_kind':
+
+            self.page_kind_combo = Gtk.ComboBoxText()
+
+            for key, label in PAGE_KIND_LABELS.items():
+                self.page_kind_combo.append(key, label)
+
+            if self.condition.value not in PAGE_KIND_LABELS:
+                self.condition.value = 'CONTENT'
+
+            self.page_kind_combo.set_active_id(
+                self.condition.value
+            )
+
+            self.page_kind_combo.connect(
+                'changed',
+                self.on_page_kind_changed,
+            )
+
+            self.value_box.pack_start(
+                self.page_kind_combo,
+                False,
+                False,
+                0,
+            )
+
+            self.value_box.show_all()
+
         else:
 
             compatible = [
@@ -1024,6 +1110,14 @@ class ConditionRow(Gtk.Box):
 
         self.notify_changed()
 
+    def on_page_kind_changed(self, combo):
+
+        value = combo.get_active_id()
+
+        if value is not None:
+            self.condition.value = value
+            self.notify_changed()
+
     def on_text_changed(self, entry):
 
         self.condition.value = entry.get_text()
@@ -1164,8 +1258,16 @@ class ConditionRow(Gtk.Box):
         self.group.remove(self.condition)
         self.on_remove_callback(self)
 
+PAGE_KIND_LABELS = {
+    'CONTENT': 'Содержит реальную заметку',
+    'CONTAINER': 'Контейнер без своего файла (содержит подстраницы)',
+    'PLACEHOLDER': 'Заглушка для ссылки (несуществующая страница)',
+    'UNEXPECTED': 'Неопределённый тип',
+}
+
 RESULT_COLUMNS = (
     ('name', 'Имя заметки'),
+    ('page_kind', 'Тип страницы'),
     ('tags', 'Теги'),
     ('notebook', 'Блокнот'),
     ('location', 'Расположение'),
@@ -1176,7 +1278,7 @@ RESULT_COLUMNS = (
     ('btime', 'btime'),
     ('mtime', 'mtime'),
     ('ctime', 'ctime'),
-    ('journal_date', 'Дата журнала'),
+    ('journal_date', 'Дата по журналу'),
     ('size', 'Размер'),
 )
 
@@ -1196,6 +1298,9 @@ def format_result_value(property_value, property_key):
 
     if property_key == 'tags':
         return ', '.join('@' + tag for tag in value) if value else 'НЕТ'
+
+    if property_key == 'page_kind':
+        return PAGE_KIND_LABELS.get(str(value), str(value))
 
     if isinstance(value, datetime):
         value = value.astimezone()

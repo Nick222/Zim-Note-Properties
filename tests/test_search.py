@@ -73,6 +73,10 @@ class TestSearch(unittest.TestCase):
                 'not_between', 'is_present', 'is_absent',
                 'is_na', 'is_error',
             )),
+            'page_kind': ('text', (
+                'eq', 'ne', 'is_present', 'is_absent',
+                'is_na', 'is_error',
+            )),
             'size': ('number', (
                 'eq', 'ne', 'gt', 'lt', 'between',
                 'not_between', 'is_present', 'is_absent',
