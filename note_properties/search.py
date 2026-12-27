@@ -468,6 +468,7 @@ def evaluate_condition(
     condition,
     properties,
     relative_bounds=None,
+    include_intermediate_pages=False,
 ):
     """Проверяет одно условие для набора свойств заметки."""
 
@@ -485,6 +486,16 @@ def evaluate_condition(
     }
 
     if operator in state_checks:
+
+        if (
+            condition.property_key == 'journal_date'
+            and operator == 'is_na'
+        ):
+            if left.intermediate:
+                return include_intermediate_pages
+
+            return False
+
         return left.state == state_checks[operator]
 
     # Обычные операторы работают только со значениями VALUE.
@@ -633,6 +644,7 @@ def evaluate_group(
     group,
     properties,
     relative_bounds=None,
+    include_intermediate_pages=False,
 ):
     """Рекурсивно проверяет группу условий."""
 
@@ -649,6 +661,7 @@ def evaluate_group(
                 item,
                 properties,
                 relative_bounds,
+                include_intermediate_pages,
             )
 
         elif isinstance(item, ConditionGroup):
@@ -656,6 +669,7 @@ def evaluate_group(
                 item,
                 properties,
                 relative_bounds,
+                include_intermediate_pages,
             )
 
         else:
@@ -692,6 +706,7 @@ class SearchState:
     results: list = field(default_factory=list)
 
     last_error: str | None = None
+    include_intermediate_pages: bool = False
 
     def run(self, notebook):
         """
@@ -766,6 +781,7 @@ class SearchState:
                     self.conditions,
                     properties,
                     relative_bounds,
+                    self.include_intermediate_pages,
                 ):
                     # Полный набор нужен только для таблицы результатов.
                     full_properties = collect_properties(

@@ -6,6 +6,7 @@ from .properties import PropertyState
 
 from .search import (
     Condition,
+    ConditionGroup,
     PROPERTY_DEFINITIONS,
     get_operators,
     OPERATORS,
@@ -744,6 +745,8 @@ class ConditionRow(Gtk.Box):
 
             self.condition.value = None
             self.condition.upper_value = None
+
+            self.value_box.show_all()
 
         elif property_type == 'tags':
 
@@ -2412,6 +2415,26 @@ class SearchWindow(Gtk.Window):
             0,
         )
 
+        self.include_intermediate_check = Gtk.CheckButton(
+            label='Включать промежуточные страницы'
+        )
+
+        self.include_intermediate_check.set_active(
+            self.search_state.include_intermediate_pages
+        )
+
+        self.include_intermediate_check.connect(
+            'toggled',
+            self.on_include_intermediate_toggled,
+        )
+
+        toolbar.pack_start(
+            self.include_intermediate_check,
+            False,
+            False,
+            0,
+        )
+
         add_condition_button = Gtk.Button(
             label='Добавить условие'
         )
@@ -2532,6 +2555,7 @@ class SearchWindow(Gtk.Window):
         )
 
         self.show_all()
+        self.update_intermediate_check()
 
     def on_logic_changed(self, combo):
 
@@ -2539,6 +2563,41 @@ class SearchWindow(Gtk.Window):
 
         if operator is not None:
             self.search_state.conditions.operator = operator
+
+    def on_include_intermediate_toggled(self, button):
+
+        self.search_state.include_intermediate_pages = (
+            button.get_active()
+        )
+
+    def has_journal_date_condition(self, group):
+
+        for item in group.children:
+
+            if isinstance(item, Condition):
+
+                if item.property_key == 'journal_date':
+                    return True
+
+            elif isinstance(item, ConditionGroup):
+
+                if self.has_journal_date_condition(item):
+                    return True
+
+        return False
+
+    def update_intermediate_check(self):
+
+        self.include_intermediate_check.set_sensitive(
+            self.has_journal_date_condition(
+                self.search_state.conditions
+            )
+        )
+
+    def on_conditions_changed(self):
+
+        self.update_find_button()
+        self.update_intermediate_check()
 
     def update_find_button(self):
 
@@ -2562,7 +2621,7 @@ class SearchWindow(Gtk.Window):
         row = ConditionRow(
             self.search_state.conditions,
             self.on_remove_condition,
-            self.update_find_button,
+            self.on_conditions_changed,
             self.notebook,
         )
 
@@ -2577,7 +2636,7 @@ class SearchWindow(Gtk.Window):
 
         row.show_all()
         row.update_value_fields()
-        self.update_find_button()
+        self.on_conditions_changed()
 
     def on_remove_condition(self, row):
 
@@ -2586,7 +2645,7 @@ class SearchWindow(Gtk.Window):
         if not self.search_state.conditions.children:
             self.empty_label.show()
 
-        self.update_find_button()
+        self.on_conditions_changed()
 
     def on_delete_event(self, window, event):
 

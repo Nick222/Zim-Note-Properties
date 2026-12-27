@@ -21,6 +21,7 @@ class PropertyValue:
     state: PropertyState
     value: Any = None
     error: str | None = None
+    intermediate: bool = False
 
     def __post_init__(self):
         if self.state == PropertyState.VALUE:
@@ -37,6 +38,14 @@ class PropertyValue:
         if self.state != PropertyState.ERROR and self.error is not None:
             raise ValueError('Only ERROR can contain an error description')
 
+        if (
+            self.intermediate
+            and self.state != PropertyState.NOT_APPLICABLE
+        ):
+            raise ValueError(
+                'Only NOT_APPLICABLE can be intermediate'
+            )
+
     @classmethod
     def of(cls, value):
         return cls(PropertyState.VALUE, value=value)
@@ -46,8 +55,11 @@ class PropertyValue:
         return cls(PropertyState.ABSENT)
 
     @classmethod
-    def not_applicable(cls):
-        return cls(PropertyState.NOT_APPLICABLE)
+    def not_applicable(cls, intermediate=False):
+        return cls(
+            PropertyState.NOT_APPLICABLE,
+            intermediate=intermediate,
+        )
 
     @classmethod
     def failure(cls, message):
@@ -568,14 +580,16 @@ def collect_selected_properties(
 def parse_journal_date(record, namespace, granularity):
     """Извлекает календарную дату из пути страницы журнала."""
 
+    import re
     from datetime import datetime
+    from zim.datetimetz import dates_for_week, weekcalendar
 
     try:
         namespace = str(namespace)
         parts = record.parts
         namespace_parts = namespace.split(':')
 
-        if not namespace_parts or parts[:len(namespace_parts)] != namespace_parts:
+        if parts[:len(namespace_parts)] != namespace_parts:
             return PropertyValue.not_applicable()
 
         journal_parts = parts[len(namespace_parts):]
@@ -583,88 +597,90 @@ def parse_journal_date(record, namespace, granularity):
         if not journal_parts:
             return PropertyValue.not_applicable()
 
+        def parse_year(value):
+            if not re.fullmatch(r'\d{4}', value):
+                raise ValueError('Неверный формат года')
+            year = int(value)
+            datetime(year, 1, 1)
+            return year
+
+        def parse_month(value):
+            if not re.fullmatch(r'\d{1,2}', value):
+                raise ValueError('Неверный формат месяца')
+            return int(value)
+
+        def parse_day(value):
+            if not re.fullmatch(r'\d{1,2}', value):
+                raise ValueError('Неверный формат дня')
+            return int(value)
+
         if granularity == 'День':
 
             if len(journal_parts) == 1:
-                # Страница года — нормальная структурная страница.
-                year = int(journal_parts[0])
-                datetime(year, 1, 1)
-                return PropertyValue.not_applicable()
+                parse_year(journal_parts[0])
+                return PropertyValue.not_applicable(intermediate=True)
+
+            year = parse_year(journal_parts[0])
 
             if len(journal_parts) == 2:
-                # Страница месяца — нормальная структурная страница.
-                year = int(journal_parts[0])
-                month = int(journal_parts[1])
+                month = parse_month(journal_parts[1])
                 datetime(year, month, 1)
-                return PropertyValue.not_applicable()
+                return PropertyValue.not_applicable(intermediate=True)
 
-            year, month, day = journal_parts[:3]
+            month = parse_month(journal_parts[1])
+            day = parse_day(journal_parts[2])
+            value = datetime(year, month, day)
 
         elif granularity == 'Неделя':
 
-            import re
-            from zim.datetimetz import dates_for_week, weekcalendar
+            if len(journal_parts) == 1:
+                parse_year(journal_parts[0])
+                return PropertyValue.not_applicable(intermediate=True)
 
-            if len(journal_parts) < 2:
-                return PropertyValue.failure(
-                    'Неполный путь недельной страницы'
-                )
-
-            year_text, week_text = journal_parts[:2]
+            year = parse_year(journal_parts[0])
+            week_text = journal_parts[1]
 
             if not re.fullmatch(r'Week \d{2}', week_text):
-                return PropertyValue.failure(
-                    'Неверный формат номера недели'
-                )
+                raise ValueError('Неверный формат номера недели')
 
-            year = int(year_text)
             week = int(week_text[5:])
-
             start_date, end_date = dates_for_week(year, week)
 
             actual_year, actual_week, _ = weekcalendar(start_date)
 
             if (actual_year, actual_week) != (year, week):
-                return PropertyValue.failure(
+                raise ValueError(
                     'Такой недели в указанном году не существует'
                 )
 
             value = datetime.combine(
                 start_date,
                 datetime.min.time()
-            ).astimezone()
+            )
 
         elif granularity == 'Месяц':
-            if len(journal_parts) < 2:
-                return PropertyValue.failure(
-                    'В пути журнала отсутствует год или месяц'
-                )
 
-            year, month = journal_parts[:2]
-            day = '1'
+            if len(journal_parts) == 1:
+                parse_year(journal_parts[0])
+                return PropertyValue.not_applicable(intermediate=True)
+
+            year = parse_year(journal_parts[0])
+            month = parse_month(journal_parts[1])
+            value = datetime(year, month, 1)
 
         elif granularity == 'Год':
-            year = journal_parts[0]
-            month = '1'
-            day = '1'
+
+            year = parse_year(journal_parts[0])
+            value = datetime(year, 1, 1)
 
         else:
             return PropertyValue.failure(
                 f'Неподдерживаемая гранулярность: {granularity}'
             )
 
-        if granularity != 'Неделя':
-            value = datetime(
-                int(year),
-                int(month),
-                int(day)
-            ).astimezone()
+        return PropertyValue.of(value.astimezone())
 
-        return PropertyValue.of(value)
-
-        return PropertyValue.of(value)
-
-    except (ValueError, TypeError) as error:
+    except (ValueError, TypeError, IndexError) as error:
         return PropertyValue.failure(
             f'Некорректная дата в пути журнала: {error}'
         )
