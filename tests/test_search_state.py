@@ -28,14 +28,17 @@ class TestSearchState(unittest.TestCase):
             all_results = state.run(notebook)
 
             self.assertIsNone(state.last_error)
-            self.assertEqual(len(all_results), 97)
+            self.assertEqual(
+                len(all_results),
+                sum(1 for _ in notebook.pages.walk()),
+            )
 
-            # Поиск по имени «проверка».
+            # Поиск по имени «вебинар».
             state.conditions.add(
                 Condition(
                     property_key='name',
                     operator='contains',
-                    value='проверка',
+                    value='вебинар',
                 )
             )
 
@@ -45,7 +48,7 @@ class TestSearchState(unittest.TestCase):
             self.assertEqual(len(results), 1)
             self.assertEqual(
                 results[0][0].name,
-                '0 Дела:2026:12:21:Проверка',
+                '0 Дела:2026:12:30:Вебинар',
             )
 
         finally:

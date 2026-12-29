@@ -490,11 +490,9 @@ def evaluate_condition(
         if (
             condition.property_key == 'journal_date'
             and operator == 'is_na'
+            and left.intermediate
         ):
-            if left.intermediate:
-                return include_intermediate_pages
-
-            return False
+            return include_intermediate_pages
 
         return left.state == state_checks[operator]
 

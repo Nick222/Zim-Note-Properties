@@ -169,9 +169,64 @@ class PageKind(Enum):
     CONTAINER = 'container'
     PLACEHOLDER = 'placeholder'
     UNEXPECTED = 'unexpected'
+    CALENDAR = 'calendar'
 
-def classify_page(record):
+
+def is_calendar_page(record, notebook):
+    """Проверяет, является ли страница календарной страницей Journal."""
+
+    from zim.plugins import PluginManager
+
+    try:
+        journal = PluginManager.get('journal')
+
+        if journal is None:
+            return False
+
+        settings = journal.notebook_properties(notebook)
+        namespace = str(settings['namespace'])
+        granularity = settings['granularity']
+
+        namespace_parts = namespace.split(':')
+        parts = record.parts
+
+        if parts[:len(namespace_parts)] != namespace_parts:
+            return False
+
+        journal_parts = parts[len(namespace_parts):]
+
+        expected_lengths = {
+            'День': {1, 2, 3},
+            'Неделя': {1, 2},
+            'Месяц': {1, 2},
+            'Год': {1},
+        }
+
+        if len(journal_parts) not in expected_lengths.get(
+            granularity, set()
+        ):
+            return False
+
+        value = parse_journal_date(
+            record,
+            namespace,
+            granularity,
+        )
+
+        return (
+            value.state == PropertyState.VALUE
+            or value.intermediate
+        )
+
+    except Exception:
+        return False
+
+
+def classify_page(record, notebook):
     """Определяет тип страницы по записи индекса Zim."""
+
+    if is_calendar_page(record, notebook):
+        return PageKind.CALENDAR
 
     if not record.exists():
         return PageKind.PLACEHOLDER
@@ -293,9 +348,12 @@ def collect_file_properties(
     if not requested:
         return {}
 
-    kind = classify_page(record)
+    kind = classify_page(record, notebook)
 
-    if kind in (PageKind.CONTAINER, PageKind.PLACEHOLDER):
+    if (
+        kind in (PageKind.CONTAINER, PageKind.PLACEHOLDER)
+        or (kind == PageKind.CALENDAR and not record.hascontent)
+    ):
         return {
             name: (
                 PropertyValue.of(0)
@@ -405,7 +463,7 @@ def collect_properties(record, notebook):
         collect_file_properties(record, notebook)
     )
 
-    kind = classify_page(record)
+    kind = classify_page(record, notebook)
     properties['page_kind'] = PropertyValue.of(kind.name)
 
     content_property_names = (
@@ -415,7 +473,10 @@ def collect_properties(record, notebook):
     )
 
     # У контейнеров и placeholders нет собственного содержимого.
-    if kind in (PageKind.CONTAINER, PageKind.PLACEHOLDER):
+    if (
+        kind in (PageKind.CONTAINER, PageKind.PLACEHOLDER)
+        or (kind == PageKind.CALENDAR and not record.hascontent)
+    ):
         for name in content_property_names:
             properties[name] = PropertyValue.not_applicable()
 
@@ -467,7 +528,7 @@ def collect_selected_properties(
 
     # Тип страницы определяется по записи индекса.
     if 'page_kind' in required:
-        kind = classify_page(record)
+        kind = classify_page(record, notebook)
         properties['page_kind'] = PropertyValue.of(kind.name)
 
     # Теги получаем только при необходимости.
@@ -525,10 +586,13 @@ def collect_selected_properties(
 
     if requested_content_names:
 
-        kind = classify_page(record)
+        kind = classify_page(record, notebook)
 
         # У контейнеров и placeholders нет собственного содержимого.
-        if kind in (PageKind.CONTAINER, PageKind.PLACEHOLDER):
+        if (
+            kind in (PageKind.CONTAINER, PageKind.PLACEHOLDER)
+            or (kind == PageKind.CALENDAR and not record.hascontent)
+        ):
             for name in requested_content_names:
                 properties[name] = (
                     PropertyValue.not_applicable()
