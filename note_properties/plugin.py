@@ -17,10 +17,14 @@ from .gui import (
     ResultsWindow,
     AddTagsDialog,
     PreviewWindow,
+    BrokenLinksPreviewWindow,
     ConfirmationDialog,
+    BrokenLinksConfirmationDialog,
     ProgressWindow,
 )
 from .add_tags import AddTagsOperation
+from .broken_links_operation import BrokenLinksOperation
+from .broken_links import find_link_sources
 from .operations import (
     PreviewContext,
     OperationContext,
@@ -111,6 +115,7 @@ class NotePropertiesMainWindowExtension(MainWindowExtension):
                 self.search_state,
                 self.window,
                 self.on_add_tags,
+                self.on_remove_broken_links,
             )
 
             self.results_window.set_transient_for(
@@ -525,6 +530,340 @@ class NotePropertiesMainWindowExtension(MainWindowExtension):
             break
 
         dialog.destroy()
+
+    def on_remove_broken_links(self, records):
+        """Начинает операцию удаления висячих ссылок."""
+
+        notebook = self.window.notebook
+        operation = BrokenLinksOperation(notebook)
+
+        # Выбранные пользователем квази-заметки — цели ссылок.
+        targets = [
+            record
+            for record in records
+            if not record.exists()
+        ]
+
+        if not targets:
+            message = Gtk.MessageDialog(
+                transient_for=self.results_window,
+                modal=True,
+                message_type=Gtk.MessageType.INFO,
+                buttons=Gtk.ButtonsType.CLOSE,
+                text='Не выбраны квази-заметки',
+            )
+            message.format_secondary_text(
+                'Выбери в результатах поиска отсутствующие страницы, '
+                'на которые ведут висячие ссылки.'
+            )
+            message.run()
+            message.destroy()
+            return
+
+        target_names = {
+            str(target)
+            for target in targets
+        }
+
+        parameters = {
+            'targets': target_names,
+        }
+
+        # Находим заметки-источники по обратным ссылкам.
+        sources = find_link_sources(
+            notebook,
+            targets,
+        )
+
+        source_records = [
+            item['record']
+            for item in sources.values()
+        ]
+
+        if not source_records:
+            message = Gtk.MessageDialog(
+                transient_for=self.results_window,
+                modal=True,
+                message_type=Gtk.MessageType.INFO,
+                buttons=Gtk.ButtonsType.CLOSE,
+                text='Висячие ссылки не найдены',
+            )
+            message.format_secondary_text(
+                'На выбранные квази-заметки нет ссылок из заметок блокнота.'
+            )
+            message.run()
+            message.destroy()
+            return
+
+        context = PreviewContext(
+            notebook=notebook,
+            records=source_records,
+            parameters=parameters,
+        )
+
+        # Предварительный анализ найденных заметок-источников.
+        for record in source_records:
+            analysis = analyze_record(
+                notebook,
+                operation,
+                parameters,
+                record,
+            )
+            context.analyses.append(analysis)
+
+        # Ошибки анализа не позволяют безопасно продолжить операцию.
+        errors = [
+            analysis
+            for analysis in context.analyses
+            if analysis.status == ANALYSIS_ERROR
+        ]
+
+        if errors:
+            details = '\n'.join(
+                f'{analysis.record}: '
+                f'{analysis.reason or analysis.error_message or "Неизвестная ошибка"}'
+                for analysis in errors
+            )
+
+            message = Gtk.MessageDialog(
+                transient_for=self.results_window,
+                modal=True,
+                message_type=Gtk.MessageType.ERROR,
+                buttons=Gtk.ButtonsType.CLOSE,
+                text='Не удалось проверить некоторые заметки',
+            )
+            message.format_secondary_text(
+                'Операция отменена. Ошибки анализа:\n\n'
+                + details
+            )
+            message.run()
+            message.destroy()
+            return
+
+        # Оставляем только заметки с подходящими ссылками.
+        filtered = [
+            (record, analysis)
+            for record, analysis in zip(
+                source_records,
+                context.analyses,
+            )
+            if analysis.status == ANALYSIS_CHANGE
+        ]
+
+        if not filtered:
+            message = Gtk.MessageDialog(
+                transient_for=self.results_window,
+                modal=True,
+                message_type=Gtk.MessageType.INFO,
+                buttons=Gtk.ButtonsType.CLOSE,
+                text='Подходящие висячие ссылки не найдены',
+            )
+            message.format_secondary_text(
+                'На выбранные квази-заметки нет обычных ссылок, '
+                'которые можно удалить.'
+            )
+            message.run()
+            message.destroy()
+            return
+
+        source_records = [
+            record
+            for record, analysis in filtered
+        ]
+        context.records = source_records
+        context.analyses = [
+            analysis
+            for record, analysis in filtered
+        ]
+
+        preview = BrokenLinksPreviewWindow(
+            self.results_window,
+            source_records,
+            context.analyses,
+            self.window,
+        )
+
+        while True:
+            preview_response = preview.run()
+
+            if preview_response != Gtk.ResponseType.OK:
+                break
+
+            excluded = preview.get_excluded_records()
+            excluded_paths = {
+                str(record) for record in excluded
+            }
+
+            # Сводка предварительного просмотра.
+            preview_summary = OperationSummary(
+                selected=len(source_records),
+                excluded=len(excluded),
+            )
+
+            links_to_remove = 0
+
+            for record, analysis in zip(
+                source_records,
+                context.analyses,
+            ):
+                if str(record) in excluded_paths:
+                    continue
+
+                if analysis.status == ANALYSIS_CHANGE:
+                    preview_summary.changed += 1
+                    links_to_remove += analysis.changes.get(
+                        'removed',
+                        0,
+                    )
+
+                elif analysis.status == ANALYSIS_UNCHANGED:
+                    preview_summary.unchanged += 1
+
+                elif analysis.status == ANALYSIS_SKIPPED:
+                    preview_summary.skipped += 1
+
+                elif analysis.status == ANALYSIS_ERROR:
+                    preview_summary.errors += 1
+
+                else:
+                    preview_summary.errors += 1
+
+            preview_summary.validate_balance()
+
+            confirmation = BrokenLinksConfirmationDialog(
+                preview,
+                preview_summary,
+                links_to_remove,
+            )
+
+            confirmation_response = confirmation.run()
+            confirmation.destroy()
+
+            if confirmation_response == Gtk.ResponseType.REJECT:
+                # Возвращаемся к предварительному просмотру.
+                continue
+
+            if confirmation_response != Gtk.ResponseType.OK:
+                # Отмена операции.
+                break
+
+            # Передаём исполнителю все не исключённые
+            # заметки со статусами CHANGE и UNCHANGED.
+            processable_records = [
+                record
+                for record, analysis in zip(
+                    source_records,
+                    context.analyses,
+                )
+                if (
+                    str(record) not in excluded_paths
+                    and analysis.status in (
+                        ANALYSIS_CHANGE,
+                        ANALYSIS_UNCHANGED,
+                    )
+                )
+            ]
+
+            execution_summary = OperationSummary(
+                selected=len(source_records),
+                skipped=preview_summary.skipped,
+                errors=preview_summary.errors,
+                excluded=len(excluded),
+            )
+
+            logger = OperationLogger(
+                notebook,
+                'Удалить висячие ссылки',
+                parameters,
+                source_records,
+            )
+
+            execution_context = OperationContext(
+                notebook=notebook,
+                records=processable_records,
+                operation=operation,
+                parameters=parameters,
+                summary=execution_summary,
+                logger=logger,
+            )
+
+            # Записываем предварительные результаты в журнал.
+            try:
+                logger.start(
+                    context.analyses,
+                    excluded,
+                )
+
+            except Exception as error:
+                try:
+                    if logger.file is not None:
+                        logger.file.close()
+                except Exception:
+                    pass
+
+                logger.file = None
+                logger.writer = None
+
+                message = Gtk.MessageDialog(
+                    transient_for=preview,
+                    modal=True,
+                    message_type=Gtk.MessageType.ERROR,
+                    buttons=Gtk.ButtonsType.CLOSE,
+                    text='Не удалось создать журнал операции',
+                )
+                message.format_secondary_text(str(error))
+                message.run()
+                message.destroy()
+
+                # Остаёмся в предварительном просмотре.
+                continue
+
+            progress = ProgressWindow(
+                self.results_window,
+                execution_summary,
+            )
+
+            runner = OperationRunner(
+                execution_context,
+                on_progress=progress.update_progress,
+                on_finished=progress.finish,
+                on_fatal_error=lambda error: self._on_operation_fatal(
+                    progress,
+                    logger,
+                    execution_summary,
+                    error,
+                ),
+            )
+
+            progress.stop_button.connect(
+                'clicked',
+                lambda button: (
+                    runner.request_stop()
+                    if not progress.finished
+                    else None
+                ),
+            )
+
+            try:
+                runner.start()
+                progress.run()
+
+            except Exception as error:
+                message = Gtk.MessageDialog(
+                    transient_for=progress,
+                    modal=True,
+                    message_type=Gtk.MessageType.ERROR,
+                    buttons=Gtk.ButtonsType.CLOSE,
+                    text='Не удалось запустить операцию',
+                )
+                message.format_secondary_text(str(error))
+                message.run()
+                message.destroy()
+
+            progress.destroy()
+            break
+
+        preview.destroy()
 
     def _on_operation_fatal(
         self,

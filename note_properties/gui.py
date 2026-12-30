@@ -1615,6 +1615,352 @@ class PreviewWindow(Gtk.Dialog):
 
         return True
 
+
+class BrokenLinksPreviewWindow(Gtk.Dialog):
+    """Предварительный просмотр удаления висячих ссылок."""
+
+    COL_RECORD = 0
+    COL_NAME = 1
+    COL_TARGET = 2
+    COL_COUNT = 3
+    COL_INCLUDED = 4
+    COL_IS_PARENT = 5
+
+    def __init__(
+        self,
+        parent,
+        records,
+        analyses,
+        opener,
+    ):
+        Gtk.Dialog.__init__(
+            self,
+            title='Предварительный просмотр — Удалить висячие ссылки',
+            transient_for=parent,
+            modal=True,
+        )
+
+        self.add_button('Отмена', Gtk.ResponseType.CANCEL)
+        self.add_button('Назад', Gtk.ResponseType.REJECT)
+        self.continue_button = self.add_button(
+            'Продолжить',
+            Gtk.ResponseType.OK,
+        )
+
+        self.set_default_size(850, 500)
+        self.set_default_response(Gtk.ResponseType.OK)
+
+        self.records = records
+        self.analyses = analyses
+        self.opener = opener
+
+        content = self.get_content_area()
+        content.set_spacing(8)
+        content.set_border_width(10)
+
+        self.count_label = Gtk.Label()
+        self.count_label.set_xalign(0)
+        content.pack_start(
+            self.count_label,
+            False,
+            False,
+            0,
+        )
+
+        selection_box = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=6,
+        )
+
+        select_all_button = Gtk.Button(
+            label='Выбрать все',
+        )
+        select_all_button.connect(
+            'clicked',
+            self.on_select_all,
+        )
+        selection_box.pack_start(
+            select_all_button,
+            False,
+            False,
+            0,
+        )
+
+        deselect_all_button = Gtk.Button(
+            label='Снять все',
+        )
+        deselect_all_button.connect(
+            'clicked',
+            self.on_deselect_all,
+        )
+        selection_box.pack_start(
+            deselect_all_button,
+            False,
+            False,
+            0,
+        )
+
+        invert_button = Gtk.Button(
+            label='Инвертировать',
+        )
+        invert_button.connect(
+            'clicked',
+            self.on_invert_selection,
+        )
+        selection_box.pack_start(
+            invert_button,
+            False,
+            False,
+            0,
+        )
+
+        content.pack_start(
+            selection_box,
+            False,
+            False,
+            0,
+        )
+
+        self.store = Gtk.TreeStore(
+            object,
+            str,
+            str,
+            int,
+            bool,
+            bool,
+        )
+
+        self.treeview = Gtk.TreeView(
+            model=self.store,
+        )
+        self.treeview.set_headers_visible(True)
+
+        toggle_renderer = Gtk.CellRendererToggle()
+        toggle_renderer.connect(
+            'toggled',
+            self.on_toggle,
+        )
+
+        toggle_column = Gtk.TreeViewColumn(
+            'Обрабатывать',
+            toggle_renderer,
+        )
+        toggle_column.set_cell_data_func(
+            toggle_renderer,
+            self.set_toggle_cell,
+        )
+        self.treeview.append_column(toggle_column)
+
+        columns = (
+            ('Заметка', self.COL_NAME),
+            ('Цель', self.COL_TARGET),
+            ('Ссылок', self.COL_COUNT),
+        )
+
+        for title, column_id in columns:
+            renderer = Gtk.CellRendererText()
+
+            column = Gtk.TreeViewColumn(
+                title,
+                renderer,
+                text=column_id,
+            )
+            column.set_resizable(True)
+
+            if column_id == self.COL_COUNT:
+                column.set_alignment(1.0)
+
+            self.treeview.append_column(column)
+
+        self.treeview.connect(
+            'row-activated',
+            self.on_row_activated,
+        )
+
+        scrolled = Gtk.ScrolledWindow()
+        scrolled.set_policy(
+            Gtk.PolicyType.AUTOMATIC,
+            Gtk.PolicyType.AUTOMATIC,
+        )
+        scrolled.add(self.treeview)
+
+        content.pack_start(
+            scrolled,
+            True,
+            True,
+            0,
+        )
+
+        self.populate()
+        self.update_count()
+
+        self.show_all()
+
+    def populate(self):
+        """Создаёт родительские строки заметок и дочерние строки целей."""
+
+        self.store.clear()
+
+        for record, analysis in zip(
+            self.records,
+            self.analyses,
+        ):
+            if analysis.status != ANALYSIS_CHANGE:
+                continue
+
+            targets = analysis.changes.get('targets', {})
+            total = sum(targets.values())
+
+            parent_iter = self.store.append(
+                None,
+                (
+                    record,
+                    record.name,
+                    '',
+                    total,
+                    True,
+                    True,
+                ),
+            )
+
+            for target, count in sorted(targets.items()):
+                self.store.append(
+                    parent_iter,
+                    (
+                        None,
+                        '',
+                        target,
+                        count,
+                        False,
+                        False,
+                    ),
+                )
+
+    def set_toggle_cell(
+        self,
+        column,
+        renderer,
+        model,
+        tree_iter,
+        user_data=None,
+    ):
+        """Показывает флажок только у заметок."""
+
+        is_parent = model.get_value(
+            tree_iter,
+            self.COL_IS_PARENT,
+        )
+
+        renderer.set_property('visible', is_parent)
+
+        if is_parent:
+            renderer.set_property(
+                'active',
+                model.get_value(
+                    tree_iter,
+                    self.COL_INCLUDED,
+                ),
+            )
+
+    def on_toggle(self, renderer, path):
+        tree_iter = self.store.get_iter(path)
+
+        if not self.store.get_value(
+            tree_iter,
+            self.COL_IS_PARENT,
+        ):
+            return
+
+        included = not self.store.get_value(
+            tree_iter,
+            self.COL_INCLUDED,
+        )
+
+        self.store.set_value(
+            tree_iter,
+            self.COL_INCLUDED,
+            included,
+        )
+
+        self.update_count()
+
+    def on_select_all(self, button):
+        """Отмечает все заметки."""
+
+        self._set_all_included(True)
+
+    def on_deselect_all(self, button):
+        """Снимает отметки со всех заметок."""
+
+        self._set_all_included(False)
+
+    def on_invert_selection(self, button):
+        """Инвертирует отметки всех заметок."""
+
+        for row in self.store:
+            included = not row[self.COL_INCLUDED]
+            row[self.COL_INCLUDED] = included
+
+        self.update_count()
+
+    def _set_all_included(self, included):
+        """Устанавливает одинаковое состояние всем заметкам."""
+
+        for row in self.store:
+            row[self.COL_INCLUDED] = included
+
+        self.update_count()
+
+    def update_count(self):
+        """Обновляет число отмеченных заметок и ссылок."""
+
+        selected = 0
+        total_links = 0
+
+        for row in self.store:
+            if row[self.COL_INCLUDED]:
+                selected += 1
+                total_links += row[self.COL_COUNT]
+
+        self.count_label.set_text(
+            f'Выбрано заметок: {selected}; '
+            f'будет удалено ссылок: {total_links}'
+        )
+
+        self.continue_button.set_sensitive(
+            selected > 0
+        )
+
+    def get_excluded_records(self):
+        """Возвращает заметки, исключённые пользователем."""
+
+        excluded = []
+
+        for row in self.store:
+            if not row[self.COL_INCLUDED]:
+                excluded.append(row[self.COL_RECORD])
+
+        return excluded
+
+    def on_row_activated(self, treeview, path, column):
+        """Открывает заметку по двойному щелчку."""
+
+        tree_iter = self.store.get_iter(path)
+
+        if not self.store.get_value(
+            tree_iter,
+            self.COL_IS_PARENT,
+        ):
+            return
+
+        record = self.store.get_value(
+            tree_iter,
+            self.COL_RECORD,
+        )
+
+        self.opener.open_page(record)
+
+
 class ConfirmationDialog(Gtk.Dialog):
     """Подтверждение массовой операции."""
 
@@ -1666,6 +2012,63 @@ class ConfirmationDialog(Gtk.Dialog):
             ('Будут пропущены', summary.skipped),
             ('Ошибки', summary.errors),
             ('Исключены пользователем', summary.excluded),
+        )
+
+        for title, count in labels:
+            label = Gtk.Label(
+                label=f'{title}: {count}'
+            )
+            label.set_xalign(0)
+            content.pack_start(label, False, False, 0)
+
+        self.show_all()
+
+class BrokenLinksConfirmationDialog(Gtk.Dialog):
+    """Подтверждение удаления висячих ссылок."""
+
+    def __init__(
+        self,
+        parent,
+        summary,
+        links_to_remove,
+    ):
+        Gtk.Dialog.__init__(
+            self,
+            title='Подтверждение — Удалить висячие ссылки',
+            transient_for=parent,
+            modal=True,
+        )
+
+        self.add_button('Отмена', Gtk.ResponseType.CANCEL)
+        self.add_button('Назад', Gtk.ResponseType.REJECT)
+        self.add_button('Выполнить', Gtk.ResponseType.OK)
+
+        self.set_default_size(450, 350)
+        self.set_default_response(Gtk.ResponseType.OK)
+
+        content = self.get_content_area()
+        content.set_spacing(10)
+        content.set_border_width(12)
+
+        operation_label = Gtk.Label(
+            label='Операция: Удалить висячие ссылки'
+        )
+        operation_label.set_xalign(0)
+        content.pack_start(operation_label, False, False, 0)
+
+        separator = Gtk.Separator(
+            orientation=Gtk.Orientation.HORIZONTAL
+        )
+        content.pack_start(separator, False, False, 4)
+
+        labels = (
+            ('Выбрано заметок', summary.selected),
+            ('Будут изменены', summary.changed),
+            ('Без изменений', summary.unchanged),
+            ('Будут пропущены', summary.skipped),
+            ('Ошибки', summary.errors),
+            ('Исключены пользователем', summary.excluded),
+            ('Будет удалено ссылок', links_to_remove),
         )
 
         for title, count in labels:
@@ -1892,6 +2295,7 @@ class ResultsWindow(Gtk.Window):
             search_state,
             opener,
             on_add_tags,
+            on_remove_broken_links,
         ):
 
         Gtk.Window.__init__(self)
@@ -1901,6 +2305,7 @@ class ResultsWindow(Gtk.Window):
         self.search_state = search_state
         self.opener = opener
         self.on_add_tags = on_add_tags
+        self.on_remove_broken_links = on_remove_broken_links
 
         self.set_title(
             'Результаты поиска — ' + notebook.name
@@ -2051,6 +2456,16 @@ class ResultsWindow(Gtk.Window):
         )
 
         self.process_menu.append(add_tags_item)
+
+        remove_broken_links_item = Gtk.MenuItem(
+            label='Удалить висячие ссылки…'
+        )
+        remove_broken_links_item.connect(
+            'activate',
+            self.on_remove_broken_links_placeholder,
+        )
+        self.process_menu.append(remove_broken_links_item)
+
         self.process_menu.show_all()
 
         # Кнопка меню.
@@ -2215,6 +2630,12 @@ class ResultsWindow(Gtk.Window):
             return
 
         self.on_add_tags(records)
+
+    def on_remove_broken_links_placeholder(self, menu_item):
+        records = self.get_selected_records()
+        if not records:
+            return
+        self.on_remove_broken_links(records)
 
     def get_selected_records(self):
         """Возвращает PageIndexRecord выделенных строк."""
