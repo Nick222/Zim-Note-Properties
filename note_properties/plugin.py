@@ -18,12 +18,15 @@ from .gui import (
     AddTagsDialog,
     PreviewWindow,
     BrokenLinksPreviewWindow,
+    RemoveTagsPreviewWindow,
     ConfirmationDialog,
     BrokenLinksConfirmationDialog,
+    RemoveTagsConfirmationDialog,
     ProgressWindow,
 )
 from .add_tags import AddTagsOperation
 from .broken_links_operation import BrokenLinksOperation
+from .remove_tags_operation import RemoveTagsOperation
 from .broken_links import find_link_sources
 from .operations import (
     PreviewContext,
@@ -116,6 +119,7 @@ class NotePropertiesMainWindowExtension(MainWindowExtension):
                 self.window,
                 self.on_add_tags,
                 self.on_remove_broken_links,
+                self.on_remove_tags,
             )
 
             self.results_window.set_transient_for(
@@ -124,151 +128,6 @@ class NotePropertiesMainWindowExtension(MainWindowExtension):
 
         self.results_window.set_results(results)
         self.results_window.present()
-
-    # def diagnose_journal(self):
-
-        # lines = [
-            # 'Диагностика плагина «Поиск по свойствам заметок»',
-            # '',
-        # ]
-
-        # notebook = self.window.notebook
-
-        # lines.append('Текущий блокнот:')
-        # lines.append(str(notebook))
-        # lines.append('')
-
-        # journal = PluginManager.get('journal')
-
-        # if journal is None:
-            # lines.extend([
-                # 'Journal:',
-                # 'НЕ ЗАГРУЖЕН',
-                # '',
-                # 'Плагин не загружался автоматически.',
-                # 'Для продолжения включи Journal в настройках Zim.',
-            # ])
-        # else:
-            # lines.extend([
-                # 'Journal:',
-                # 'ЗАГРУЖЕН',
-                # '',
-            # ])
-
-            # try:
-                # settings = journal.notebook_properties(notebook)
-
-                # namespace = settings['namespace']
-                # granularity = settings['granularity']
-
-                # lines.extend([
-                    # 'Настройки текущего блокнота:',
-                    # f'namespace = {namespace}',
-                    # f'granularity = {granularity}',
-                    # '',
-                    # 'Получение настроек прошло успешно.',
-                # ])
-
-                # lines.extend([
-                    # 'Проверка даты журнала:',
-                    # '',
-                # ])
-
-                # test_paths = (
-                    # '0 Дела',
-                    # '0 Дела:2026:12:21',
-                    # '0 Дела:2026:12:21:Проверка',
-                # )
-
-                # for name in test_paths:
-                    # try:
-                        # record = notebook.pages.lookup_by_pagename(
-                            # Path(name)
-                        # )
-                        # result = collect_journal_date(record, notebook)
-
-                        # lines.append(f'{name}:')
-
-                        # if result.has_value:
-                            # lines.append(
-                                # f'  VALUE: {result.value}'
-                            # )
-                        # else:
-                            # lines.append(
-                                # f'  {result.state.value}: {result.error or ""}'
-                            # )
-
-                    # except Exception as error:
-                        # lines.append(f'{name}: EXCEPTION: {error!r}')
-
-                    # lines.append('')
-
-            # except Exception as error:
-                # lines.extend([
-                    # 'ОШИБКА получения настроек Journal:',
-                    # repr(error),
-                # ])
-
-        # dialog = Gtk.Dialog(
-            # title='Диагностика свойств журнала',
-            # transient_for=self.window,
-            # flags=Gtk.DialogFlags.MODAL,
-        # )
-
-        # dialog.set_default_size(650, 500)
-
-        # dialog.add_button('Закрыть', Gtk.ResponseType.CLOSE)
-
-        # copy_button = dialog.add_button(
-            # 'Копировать',
-            # Gtk.ResponseType.APPLY,
-        # )
-
-        # textview = Gtk.TextView()
-        # textview.set_editable(False)
-        # textview.set_cursor_visible(True)
-        # textview.set_wrap_mode(Gtk.WrapMode.NONE)
-        # textview.set_monospace(True)
-
-        # buffer = textview.get_buffer()
-        # buffer.set_text('\n'.join(lines))
-
-        # scrolled = Gtk.ScrolledWindow()
-        # scrolled.set_policy(
-            # Gtk.PolicyType.AUTOMATIC,
-            # Gtk.PolicyType.AUTOMATIC,
-        # )
-        # scrolled.set_min_content_width(600)
-        # scrolled.set_min_content_height(400)
-        # scrolled.add(textview)
-
-        # dialog.get_content_area().pack_start(
-            # scrolled,
-            # True,
-            # True,
-            # 6,
-        # )
-
-        # dialog.show_all()
-
-        # while True:
-            # response = dialog.run()
-
-            # if response == Gtk.ResponseType.APPLY:
-                # start, end = buffer.get_bounds()
-                # text = buffer.get_text(start, end, True)
-
-                # clipboard = Gtk.Clipboard.get(
-                    # Gdk.SELECTION_CLIPBOARD
-                # )
-                # clipboard.set_text(text, -1)
-                # clipboard.store()
-
-            # else:
-                # break
-
-        # dialog.destroy()
-
 
     def on_add_tags(self, records):
         """Начинает операцию массового добавления тегов."""
@@ -530,6 +389,337 @@ class NotePropertiesMainWindowExtension(MainWindowExtension):
             break
 
         dialog.destroy()
+
+    def _collect_remove_tags_index(
+        self,
+        records,
+        notebook,
+        operation,
+    ):
+        """Проверяет выбранные заметки и собирает индекс тегов."""
+
+        parameters = {'selected': {}}
+        tag_index = {}
+
+        errors = []
+
+        for record in records:
+            analysis = analyze_record(
+                notebook,
+                operation,
+                parameters,
+                record,
+            )
+
+            if analysis.status in (
+                ANALYSIS_SKIPPED,
+                ANALYSIS_ERROR,
+            ):
+                reason = (
+                    analysis.reason
+                    or analysis.error_message
+                    or 'Неизвестная ошибка'
+                )
+                errors.append(f'{record}: {reason}')
+                continue
+
+            try:
+                page = notebook.get_page(record)
+                tag_counts = operation.collect_tags(page)
+
+            except Exception as error:
+                errors.append(
+                    f'{record}: {type(error).__name__}: {error}'
+                )
+                continue
+
+            for tag, count in tag_counts.items():
+                tag_index.setdefault(tag, {})[
+                    str(record)
+                ] = count
+
+        if errors:
+            message = Gtk.MessageDialog(
+                transient_for=self.results_window,
+                modal=True,
+                message_type=Gtk.MessageType.ERROR,
+                buttons=Gtk.ButtonsType.CLOSE,
+                text='Не удалось проверить некоторые заметки',
+            )
+            message.format_secondary_text(
+                'Операция отменена. Ошибки проверки:\n\n'
+                + '\n'.join(errors)
+            )
+            message.run()
+            message.destroy()
+            return None
+
+        return tag_index
+
+    def on_remove_tags(self, records):
+        """Начинает операцию удаления выбранных тегов."""
+
+        notebook = self.window.notebook
+        operation = RemoveTagsOperation(notebook)
+
+        tag_index = self._collect_remove_tags_index(
+            records,
+            notebook,
+            operation,
+        )
+
+        if tag_index is None:
+            return
+
+        if not tag_index:
+            message = Gtk.MessageDialog(
+                transient_for=self.results_window,
+                modal=True,
+                message_type=Gtk.MessageType.INFO,
+                buttons=Gtk.ButtonsType.CLOSE,
+                text='Теги не найдены',
+            )
+            message.format_secondary_text(
+                'На выбранных заметках нет тегов, '
+                'которые можно удалить.'
+            )
+            message.run()
+            message.destroy()
+            return
+
+        preview = RemoveTagsPreviewWindow(
+            self.results_window,
+            records,
+            tag_index,
+            self.window,
+        )
+
+        while True:
+            response = preview.run()
+
+            if response != Gtk.ResponseType.OK:
+                break
+
+            selected = preview.get_selected_tags()
+
+            operation_records = [
+                record
+                for record in records
+                if str(record) in selected
+                and selected[str(record)]
+            ]
+
+            parameters = {
+                'selected': selected,
+            }
+
+            analyses = []
+
+            for record in operation_records:
+                analysis = analyze_record(
+                    notebook,
+                    operation,
+                    parameters,
+                    record,
+                )
+                analyses.append(analysis)
+
+            errors = [
+                analysis
+                for analysis in analyses
+                if analysis.status == ANALYSIS_ERROR
+            ]
+
+            if errors:
+                details = '\n'.join(
+                    f'{analysis.record}: '
+                    f'{analysis.reason or analysis.error_message or "Неизвестная ошибка"}'
+                    for analysis in errors
+                )
+
+                message = Gtk.MessageDialog(
+                    transient_for=preview,
+                    modal=True,
+                    message_type=Gtk.MessageType.ERROR,
+                    buttons=Gtk.ButtonsType.CLOSE,
+                    text='Не удалось проверить некоторые заметки',
+                )
+                message.format_secondary_text(
+                    'Операция отменена. Ошибки анализа:\n\n'
+                    + details
+                )
+                message.run()
+                message.destroy()
+                continue
+
+            preview_summary = OperationSummary(
+                selected=len(operation_records),
+            )
+
+            tag_counts = {}
+            has_repeated_occurrences = False
+
+            for analysis in analyses:
+                if analysis.status == ANALYSIS_CHANGE:
+                    preview_summary.changed += 1
+
+                    page_tags = analysis.changes.get(
+                        'tags',
+                        {},
+                    )
+
+                    for tag, count in page_tags.items():
+                        tag_counts[tag] = (
+                            tag_counts.get(tag, 0) + count
+                        )
+
+                        if count > 1:
+                            has_repeated_occurrences = True
+
+                elif analysis.status == ANALYSIS_UNCHANGED:
+                    preview_summary.unchanged += 1
+
+                elif analysis.status == ANALYSIS_SKIPPED:
+                    preview_summary.skipped += 1
+
+                else:
+                    preview_summary.errors += 1
+
+            preview_summary.validate_balance()
+
+            occurrences_to_remove = sum(
+                tag_counts.values()
+            )
+
+            confirmation = RemoveTagsConfirmationDialog(
+                preview,
+                preview_summary,
+                len(tag_counts),
+                occurrences_to_remove,
+                tag_counts,
+                has_repeated_occurrences,
+            )
+
+            confirmation_response = confirmation.run()
+            confirmation.destroy()
+
+            if confirmation_response == Gtk.ResponseType.REJECT:
+                continue
+
+            if confirmation_response != Gtk.ResponseType.OK:
+                break
+
+            # Передаём исполнителю заметки, которые можно обработать.
+            processable_records = [
+                record
+                for record, analysis in zip(
+                    operation_records,
+                    analyses,
+                )
+                if analysis.status in (
+                    ANALYSIS_CHANGE,
+                    ANALYSIS_UNCHANGED,
+                )
+            ]
+
+            execution_summary = OperationSummary(
+                selected=len(operation_records),
+                skipped=preview_summary.skipped,
+                errors=preview_summary.errors,
+            )
+
+            logger = OperationLogger(
+                notebook,
+                'Удалить теги',
+                parameters,
+                operation_records,
+            )
+
+            # Записываем предварительные результаты в журнал.
+            try:
+                logger.start(
+                    analyses,
+                    set(),
+                )
+
+            except Exception as error:
+                try:
+                    if logger.file is not None:
+                        logger.file.close()
+                except Exception:
+                    pass
+
+                logger.file = None
+                logger.writer = None
+
+                message = Gtk.MessageDialog(
+                    transient_for=preview,
+                    modal=True,
+                    message_type=Gtk.MessageType.ERROR,
+                    buttons=Gtk.ButtonsType.CLOSE,
+                    text='Не удалось создать журнал операции',
+                )
+                message.format_secondary_text(str(error))
+                message.run()
+                message.destroy()
+
+                continue
+
+            execution_context = OperationContext(
+                notebook=notebook,
+                records=processable_records,
+                operation=operation,
+                parameters=parameters,
+                summary=execution_summary,
+                logger=logger,
+            )
+
+            progress = ProgressWindow(
+                self.results_window,
+                execution_summary,
+            )
+
+            runner = OperationRunner(
+                execution_context,
+                on_progress=progress.update_progress,
+                on_finished=progress.finish,
+                on_fatal_error=lambda error: self._on_operation_fatal(
+                    progress,
+                    logger,
+                    execution_summary,
+                    error,
+                ),
+            )
+
+            progress.stop_button.connect(
+                'clicked',
+                lambda button: (
+                    runner.request_stop()
+                    if not progress.finished
+                    else None
+                ),
+            )
+
+            try:
+                runner.start()
+                progress.run()
+
+            except Exception as error:
+                message = Gtk.MessageDialog(
+                    transient_for=progress,
+                    modal=True,
+                    message_type=Gtk.MessageType.ERROR,
+                    buttons=Gtk.ButtonsType.CLOSE,
+                    text='Не удалось запустить операцию',
+                )
+                message.format_secondary_text(str(error))
+                message.run()
+                message.destroy()
+
+            progress.destroy()
+            break
+
+        preview.destroy()
 
     def on_remove_broken_links(self, records):
         """Начинает операцию удаления висячих ссылок."""

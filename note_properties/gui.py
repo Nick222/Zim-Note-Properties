@@ -1961,6 +1961,444 @@ class BrokenLinksPreviewWindow(Gtk.Dialog):
         self.opener.open_page(record)
 
 
+class RemoveTagsPreviewWindow(Gtk.Dialog):
+    """Предварительный просмотр удаления тегов."""
+
+    COL_TAG = 0
+    COL_RECORD = 1
+    COL_COUNT = 2
+    COL_INCLUDED = 3
+    COL_IS_TAG = 4
+    COL_INCONSISTENT = 5
+
+    def __init__(
+        self,
+        parent,
+        records,
+        tag_index,
+        opener,
+    ):
+        Gtk.Dialog.__init__(
+            self,
+            title='Предварительный просмотр — Удалить теги',
+            transient_for=parent,
+            modal=True,
+        )
+
+        self.add_button('Отмена', Gtk.ResponseType.CANCEL)
+        self.add_button('Назад', Gtk.ResponseType.REJECT)
+        self.continue_button = self.add_button(
+            'Продолжить',
+            Gtk.ResponseType.OK,
+        )
+
+        self.set_default_size(850, 550)
+        self.set_default_response(Gtk.ResponseType.OK)
+
+        self.records = records
+        self.tag_index = tag_index
+        self.opener = opener
+
+        self.record_map = {
+            str(record): record
+            for record in records
+        }
+
+        content = self.get_content_area()
+        content.set_spacing(8)
+        content.set_border_width(10)
+
+        self.count_label = Gtk.Label()
+        self.count_label.set_xalign(0)
+        content.pack_start(
+            self.count_label,
+            False,
+            False,
+            0,
+        )
+
+        selection_box = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=6,
+        )
+
+        tag_buttons = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=6,
+        )
+
+        tag_label = Gtk.Label(label='Теги:')
+        tag_label.set_xalign(0)
+        tag_buttons.pack_start(tag_label, False, False, 0)
+
+        select_tags_button = Gtk.Button(
+            label='Выбрать все теги',
+        )
+        select_tags_button.connect(
+            'clicked',
+            self.on_select_all_tags,
+        )
+        tag_buttons.pack_start(
+            select_tags_button,
+            False,
+            False,
+            0,
+        )
+
+        deselect_tags_button = Gtk.Button(
+            label='Снять все теги',
+        )
+        deselect_tags_button.connect(
+            'clicked',
+            self.on_deselect_all_tags,
+        )
+        tag_buttons.pack_start(
+            deselect_tags_button,
+            False,
+            False,
+            0,
+        )
+
+        selection_box.pack_start(
+            tag_buttons,
+            False,
+            False,
+            0,
+        )
+
+        page_buttons = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=6,
+        )
+
+        page_label = Gtk.Label(label='Страницы:')
+        page_label.set_xalign(0)
+        page_buttons.pack_start(page_label, False, False, 0)
+
+        select_pages_button = Gtk.Button(
+            label='Выбрать все страницы',
+        )
+        select_pages_button.connect(
+            'clicked',
+            self.on_select_all_pages,
+        )
+        page_buttons.pack_start(
+            select_pages_button,
+            False,
+            False,
+            0,
+        )
+
+        deselect_pages_button = Gtk.Button(
+            label='Снять все страницы',
+        )
+        deselect_pages_button.connect(
+            'clicked',
+            self.on_deselect_all_pages,
+        )
+        page_buttons.pack_start(
+            deselect_pages_button,
+            False,
+            False,
+            0,
+        )
+
+        selection_box.pack_start(
+            page_buttons,
+            False,
+            False,
+            0,
+        )
+
+        content.pack_start(
+            selection_box,
+            False,
+            False,
+            0,
+        )
+
+        self.store = Gtk.TreeStore(
+            str,
+            object,
+            int,
+            bool,
+            bool,
+            bool,
+        )
+
+        self.treeview = Gtk.TreeView(
+            model=self.store,
+        )
+        self.treeview.set_headers_visible(True)
+
+        toggle_renderer = Gtk.CellRendererToggle()
+        toggle_renderer.connect(
+            'toggled',
+            self.on_toggle,
+        )
+
+        toggle_column = Gtk.TreeViewColumn(
+            'Удалять',
+            toggle_renderer,
+        )
+        toggle_column.set_cell_data_func(
+            toggle_renderer,
+            self.set_toggle_cell,
+        )
+        self.treeview.append_column(toggle_column)
+
+        tag_renderer = Gtk.CellRendererText()
+        tag_column = Gtk.TreeViewColumn(
+            'Тег / страница',
+            tag_renderer,
+            text=self.COL_TAG,
+        )
+        tag_column.set_resizable(True)
+        self.treeview.append_column(tag_column)
+
+        count_renderer = Gtk.CellRendererText()
+        count_column = Gtk.TreeViewColumn(
+            'Вхождений',
+            count_renderer,
+            text=self.COL_COUNT,
+        )
+        count_column.set_resizable(True)
+        count_column.set_alignment(1.0)
+        self.treeview.append_column(count_column)
+
+        self.treeview.connect(
+            'row-activated',
+            self.on_row_activated,
+        )
+
+        scrolled = Gtk.ScrolledWindow()
+        scrolled.set_policy(
+            Gtk.PolicyType.AUTOMATIC,
+            Gtk.PolicyType.AUTOMATIC,
+        )
+        scrolled.add(self.treeview)
+
+        content.pack_start(
+            scrolled,
+            True,
+            True,
+            0,
+        )
+
+        self.populate()
+        self.update_count()
+
+        self.show_all()
+
+    def populate(self):
+        """Создаёт строки тегов и содержащих их страниц."""
+
+        self.store.clear()
+
+        for tag, pages in sorted(self.tag_index.items()):
+            total = sum(pages.values())
+
+            parent_iter = self.store.append(
+                None,
+                (
+                    '@' + tag,
+                    None,
+                    total,
+                    False,
+                    True,
+                    False,
+                ),
+            )
+
+            for record_path, count in sorted(pages.items()):
+                record = self.record_map.get(record_path)
+
+                if record is None:
+                    continue
+
+                self.store.append(
+                    parent_iter,
+                    (
+                        record.name,
+                        record,
+                        count,
+                        False,
+                        False,
+                        False,
+                    ),
+                )
+
+    def set_toggle_cell(
+        self,
+        column,
+        renderer,
+        model,
+        tree_iter,
+        user_data=None,
+    ):
+        """Настраивает флажки для тегов и страниц."""
+
+        renderer.set_property('visible', True)
+        renderer.set_property(
+            'active',
+            model.get_value(
+                tree_iter,
+                self.COL_INCLUDED,
+            ),
+        )
+        renderer.set_property(
+            'inconsistent',
+            model.get_value(
+                tree_iter,
+                self.COL_INCONSISTENT,
+            ),
+        )
+
+    def on_toggle(self, renderer, path):
+        """Переключает тег или отдельную страницу."""
+
+        tree_iter = self.store.get_iter(path)
+
+        is_tag = self.store.get_value(
+            tree_iter,
+            self.COL_IS_TAG,
+        )
+
+        included = not self.store.get_value(
+            tree_iter,
+            self.COL_INCLUDED,
+        )
+
+        if is_tag:
+            parent_path = self.store.get_path(tree_iter)
+            parent_row = self.store[parent_path]
+
+            for child_row in parent_row.iterchildren():
+                child_row[self.COL_INCLUDED] = included
+
+            self.update_parent_state(tree_iter)
+
+        else:
+            self.store.set_value(
+                tree_iter,
+                self.COL_INCLUDED,
+                included,
+            )
+
+            parent = self.store.iter_parent(tree_iter)
+
+            if parent is not None:
+                self.update_parent_state(parent)
+
+        self.update_count()
+
+    def update_parent_state(self, parent_iter):
+        """Пересчитывает состояние родительского тега."""
+
+        parent_path = self.store.get_path(parent_iter)
+        parent_row = self.store[parent_path]
+
+        total = 0
+        selected = 0
+
+        for child_row in parent_row.iterchildren():
+            total += 1
+
+            if child_row[self.COL_INCLUDED]:
+                selected += 1
+
+        active = total > 0 and selected == total
+        inconsistent = 0 < selected < total
+
+        parent_row[self.COL_INCLUDED] = active
+        parent_row[self.COL_INCONSISTENT] = inconsistent
+
+    def _set_all_pages(self, included):
+        """Устанавливает состояние всех дочерних строк."""
+
+        for parent_row in self.store:
+            for child_row in parent_row.iterchildren():
+                child_row[self.COL_INCLUDED] = included
+
+            parent_iter = self.store.get_iter(
+                parent_row.path,
+            )
+            self.update_parent_state(parent_iter)
+
+        self.update_count()
+
+    def on_select_all_tags(self, button):
+        self._set_all_pages(True)
+
+    def on_deselect_all_tags(self, button):
+        self._set_all_pages(False)
+
+    def on_select_all_pages(self, button):
+        self._set_all_pages(True)
+
+    def on_deselect_all_pages(self, button):
+        self._set_all_pages(False)
+
+    def update_count(self):
+        """Обновляет число выбранных сочетаний и вхождений."""
+
+        selected = 0
+        total_occurrences = 0
+
+        for parent_row in self.store:
+            for child_row in parent_row.iterchildren():
+                if child_row[self.COL_INCLUDED]:
+                    selected += 1
+                    total_occurrences += child_row[self.COL_COUNT]
+
+        self.count_label.set_text(
+            f'Выбрано сочетаний «тег — страница»: {selected}; '
+            f'будет удалено вхождений: {total_occurrences}'
+        )
+
+        self.continue_button.set_sensitive(
+            selected > 0
+        )
+
+    def get_selected_tags(self):
+        """Возвращает выбранные сочетания «тег — страница»."""
+
+        selected = {}
+
+        for parent_row in self.store:
+            tag = parent_row[self.COL_TAG].removeprefix('@')
+
+            for child_row in parent_row.iterchildren():
+                if child_row[self.COL_INCLUDED]:
+                    record = child_row[self.COL_RECORD]
+
+                    selected.setdefault(
+                        str(record),
+                        set(),
+                    ).add(tag)
+
+        return selected
+
+    def on_row_activated(self, treeview, path, column):
+        """Открывает заметку по двойному щелчку."""
+
+        tree_iter = self.store.get_iter(path)
+
+        if self.store.get_value(
+            tree_iter,
+            self.COL_IS_TAG,
+        ):
+            return
+
+        record = self.store.get_value(
+            tree_iter,
+            self.COL_RECORD,
+        )
+
+        if record is not None:
+            self.opener.open_page(record)
+
+
 class ConfirmationDialog(Gtk.Dialog):
     """Подтверждение массовой операции."""
 
@@ -2079,6 +2517,146 @@ class BrokenLinksConfirmationDialog(Gtk.Dialog):
             content.pack_start(label, False, False, 0)
 
         self.show_all()
+
+
+class RemoveTagsConfirmationDialog(Gtk.Dialog):
+    """Подтверждение удаления тегов."""
+
+    def __init__(
+        self,
+        parent,
+        summary,
+        tags_to_remove,
+        occurrences_to_remove,
+        tag_counts,
+        has_repeated_occurrences,
+    ):
+        Gtk.Dialog.__init__(
+            self,
+            title='Подтверждение — Удалить теги',
+            transient_for=parent,
+            modal=True,
+        )
+
+        self.add_button('Отмена', Gtk.ResponseType.CANCEL)
+        self.add_button('Назад', Gtk.ResponseType.REJECT)
+        self.add_button('Выполнить', Gtk.ResponseType.OK)
+
+        self.set_default_size(500, 450)
+        self.set_default_response(Gtk.ResponseType.OK)
+
+        content = self.get_content_area()
+        content.set_spacing(10)
+        content.set_border_width(12)
+
+        operation_label = Gtk.Label(
+            label='Операция: Удалить теги'
+        )
+        operation_label.set_xalign(0)
+        content.pack_start(
+            operation_label,
+            False,
+            False,
+            0,
+        )
+
+        separator = Gtk.Separator(
+            orientation=Gtk.Orientation.HORIZONTAL
+        )
+        content.pack_start(
+            separator,
+            False,
+            False,
+            4,
+        )
+
+        labels = (
+            ('Выбрано заметок', summary.selected),
+            ('Будут изменены', summary.changed),
+            ('Без изменений', summary.unchanged),
+            ('Будут пропущены', summary.skipped),
+            ('Ошибки', summary.errors),
+            ('Исключены пользователем', summary.excluded),
+            ('Будет удалено тегов', tags_to_remove),
+            ('Будет удалено вхождений', occurrences_to_remove),
+        )
+
+        for title, count in labels:
+            label = Gtk.Label(
+                label=f'{title}: {count}'
+            )
+            label.set_xalign(0)
+            content.pack_start(
+                label,
+                False,
+                False,
+                0,
+            )
+
+        if has_repeated_occurrences:
+            warning = Gtk.Label(
+                label=(
+                    'Внимание: некоторые выбранные теги встречаются '
+                    'на страницах несколько раз. При удалении будут '
+                    'удалены все их вхождения.'
+                )
+            )
+            warning.set_xalign(0)
+            warning.set_line_wrap(True)
+            warning.set_line_wrap_mode(2)
+            content.pack_start(
+                warning,
+                False,
+                False,
+                4,
+            )
+
+        separator = Gtk.Separator(
+            orientation=Gtk.Orientation.HORIZONTAL
+        )
+        content.pack_start(
+            separator,
+            False,
+            False,
+            4,
+        )
+
+        tags_label = Gtk.Label(
+            label='Удаляемые теги и число вхождений:'
+        )
+        tags_label.set_xalign(0)
+        content.pack_start(
+            tags_label,
+            False,
+            False,
+            0,
+        )
+
+        tags_text = '\n'.join(
+            f'@{tag}: {count}'
+            for tag, count in sorted(tag_counts.items())
+        )
+
+        tags_list = Gtk.Label(label=tags_text)
+        tags_list.set_xalign(0)
+        tags_list.set_selectable(True)
+
+        scrolled = Gtk.ScrolledWindow()
+        scrolled.set_policy(
+            Gtk.PolicyType.AUTOMATIC,
+            Gtk.PolicyType.AUTOMATIC,
+        )
+        scrolled.add(tags_list)
+
+        content.pack_start(
+            scrolled,
+            True,
+            True,
+            0,
+        )
+
+        self.show_all()
+
 
 class ProgressWindow(Gtk.Dialog):
     """Отображает ход массовой операции."""
@@ -2296,6 +2874,7 @@ class ResultsWindow(Gtk.Window):
             opener,
             on_add_tags,
             on_remove_broken_links,
+            on_remove_tags,
         ):
 
         Gtk.Window.__init__(self)
@@ -2306,6 +2885,7 @@ class ResultsWindow(Gtk.Window):
         self.opener = opener
         self.on_add_tags = on_add_tags
         self.on_remove_broken_links = on_remove_broken_links
+        self.on_remove_tags = on_remove_tags
 
         self.set_title(
             'Результаты поиска — ' + notebook.name
@@ -2465,6 +3045,15 @@ class ResultsWindow(Gtk.Window):
             self.on_remove_broken_links_placeholder,
         )
         self.process_menu.append(remove_broken_links_item)
+
+        remove_tags_item = Gtk.MenuItem(
+            label='Удалить теги…'
+        )
+        remove_tags_item.connect(
+            'activate',
+            self.on_remove_tags_placeholder,
+        )
+        self.process_menu.append(remove_tags_item)
 
         self.process_menu.show_all()
 
@@ -2636,6 +3225,14 @@ class ResultsWindow(Gtk.Window):
         if not records:
             return
         self.on_remove_broken_links(records)
+
+    def on_remove_tags_placeholder(self, menu_item):
+        records = self.get_selected_records()
+
+        if not records:
+            return
+
+        self.on_remove_tags(records)
 
     def get_selected_records(self):
         """Возвращает PageIndexRecord выделенных строк."""

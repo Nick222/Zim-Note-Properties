@@ -34,6 +34,10 @@ class OperationLogger:
         self.file = None
         self.writer = None
         self.path = None
+        self.track_removed_tags = (
+            operation_name == 'Удалить теги'
+        )
+        self.removed_tag_counts = {}
 
     def _safe_filename(self, value):
         """Подготавливает часть имени файла."""
@@ -149,6 +153,21 @@ class OperationLogger:
             'NOT_PROCESSED': 'НЕ ОБРАБОТАНА',
         }
 
+        if result.status == 'CHANGED':
+            outcome = 'ОК'
+
+            if self.track_removed_tags:
+                tags = result.changes.get('tags', {})
+
+                if tags:
+                    details = ', '.join(
+                        f'@{tag} ({count})'
+                        for tag, count in sorted(tags.items())
+                    )
+                    outcome += f' — Удалены: {details}'
+
+            return outcome
+
         if result.status in statuses:
             return statuses[result.status]
 
@@ -176,6 +195,18 @@ class OperationLogger:
 
     def write_result(self, result):
         """Записывает результат одной заметки."""
+
+        if (
+            self.track_removed_tags
+            and result.status == 'CHANGED'
+        ):
+            tags = result.changes.get('tags', {})
+
+            for tag, count in tags.items():
+                self.removed_tag_counts[tag] = (
+                    self.removed_tag_counts.get(tag, 0)
+                    + count
+                )
 
         self._write_result_row(result)
 
@@ -251,6 +282,25 @@ class OperationLogger:
         self.file.write(f'Ошибок: {summary.errors}\n')
         self.file.write(f'Исключено пользователем: {summary.excluded}\n')
         self.file.write(f'Не обработано: {summary.not_processed}\n')
+
+        if self.track_removed_tags:
+            unique_tags = len(self.removed_tag_counts)
+            total_occurrences = sum(
+                self.removed_tag_counts.values()
+            )
+
+            self.file.write(
+                f'Удалено уникальных тегов: {unique_tags}\n'
+            )
+            self.file.write(
+                f'Удалено вхождений: {total_occurrences}\n'
+            )
+            self.file.write('\nУДАЛЁННЫЕ ТЕГИ\n')
+
+            for tag, count in sorted(
+                self.removed_tag_counts.items()
+            ):
+                self.file.write(f'@{tag}: {count}\n')
 
         self.file.flush()
         self.file.close()
